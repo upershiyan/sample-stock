@@ -10,8 +10,8 @@ SAMPLES_FILE = "samples.csv"
 INBOUND_FILE = "inbound.csv"
 STOCKTAKE_FILE = "stocktake.csv"
 
-SAMPLE_COLS = ["样品编码", "样品名称", "规格", "类型", "成分", "保质期(月)", "备注"]
-INBOUND_COLS = ["入库单号", "样品编码", "样品名称", "数量(袋)", "生产日期", "保质期(月)", "到期日期", "入库日期", "备注"]
+SAMPLE_COLS = ["样品编码", "样品名称", "规格", "类型", "成分", "保质期(天)", "备注"]
+INBOUND_COLS = ["入库单号", "样品编码", "样品名称", "数量(袋)", "生产日期", "保质期(天)", "到期日期", "入库日期", "备注"]
 STOCKTAKE_COLS = ["盘点单号", "盘点日期", "样品编码", "样品名称", "剩余数量(袋)", "备注"]
 
 
@@ -57,10 +57,14 @@ with tab1:
         spec = c3.text_input("规格", value="40g/袋")
         c4, c5, c6 = st.columns(3)
         typ = c4.selectbox("类型", ["单品", "套装"])
-        shelf = c5.number_input("默认保质期(月)", min_value=1, step=1, value=12)
+        shelf_days = c5.selectbox("默认保质期(天)", [360, 240, 180, "其他"])
         comp = c6.text_input("套装成分（单品留空）")
+        custom_days = None
+        if shelf_days == "其他":
+            custom_days = st.number_input("请输入保质期天数", min_value=1, step=1, value=360)
         remark = st.text_input("备注")
         if st.form_submit_button("保存样品"):
+            days = custom_days if shelf_days == "其他" else int(shelf_days)
             if not code or not name:
                 st.error("编码和名称必填")
             elif code in samples["样品编码"].values:
@@ -68,7 +72,7 @@ with tab1:
             else:
                 new = pd.DataFrame([{
                     "样品编码": code, "样品名称": name, "规格": spec,
-                    "类型": typ, "成分": comp, "保质期(月)": int(shelf), "备注": remark
+                    "类型": typ, "成分": comp, "保质期(天)": int(days), "备注": remark
                 }])
                 samples = pd.concat([samples, new], ignore_index=True)
                 st.session_state.samples = samples
@@ -82,7 +86,6 @@ with tab1:
         st.info("还没有样品，先添加")
     else:
         st.dataframe(samples, use_container_width=True, hide_index=True)
-        st.caption("套装也作为独立条目记录；成分写清包含哪些单品，单品也各自单独建条目。")
 
 # ================= 入库 =================
 with tab2:
@@ -98,18 +101,26 @@ with tab2:
             c1, c2, c3 = st.columns(3)
             qty = c1.number_input("入库数量(袋)*", min_value=1, step=1)
             prod_date = c2.date_input("生产日期", value=date.today())
-            shelf = c3.number_input("保质期(月)*", min_value=1, step=1,
-                                    value=int(row["保质期(月)"]) if row["保质期(月)"] else 12)
+            default_days = int(row["保质期(天)"]) if str(row["保质期(天)"]).isdigit() else 360
+            shelf_options = [360, 240, 180, "其他"]
+            default_index = shelf_options.index(default_days) if default_days in shelf_options else 3
+            shelf_sel = c3.selectbox("保质期(天)*", shelf_options, index=default_index)
+            custom_days = None
+            if shelf_sel == "其他":
+                custom_days = st.number_input("请输入保质期天数", min_value=1, step=1, value=default_days)
+            days = custom_days if shelf_sel == "其他" else int(shelf_sel)
+
             c4, c5 = st.columns(2)
             in_date = c4.date_input("入库日期", value=date.today())
             remark = c5.text_input("备注")
-            expire_date = (pd.Timestamp(prod_date) + pd.DateOffset(months=int(shelf))).date()
+            expire_date = (pd.Timestamp(prod_date) + pd.Timedelta(days=int(days))).date()
             st.caption(f"预计到期日期：{expire_date}")
+
             if st.form_submit_button("提交入库"):
                 no = "IN" + datetime.now().strftime("%Y%m%d%H%M%S")
                 new = pd.DataFrame([{
                     "入库单号": no, "样品编码": row["样品编码"], "样品名称": row["样品名称"],
-                    "数量(袋)": int(qty), "生产日期": str(prod_date), "保质期(月)": int(shelf),
+                    "数量(袋)": int(qty), "生产日期": str(prod_date), "保质期(天)": int(days),
                     "到期日期": str(expire_date), "入库日期": str(in_date), "备注": remark
                 }])
                 inbound = pd.concat([inbound, new], ignore_index=True)
@@ -127,11 +138,10 @@ with tab2:
 
 # ================= 批量盘点 =================
 with tab3:
-    st.subheader("批量盘点（一次填完所有样品剩余袋数）")
+    st.subheader("批量盘点")
     if samples.empty:
         st.info("请先添加样品")
     else:
-        st.caption("盘点日期默认今天。每个样品填当前剩余袋数，留空表示本次不盘该样品。")
         st_date = st.date_input("盘点日期", value=date.today(), key="st_date")
 
         last_remain = {}
