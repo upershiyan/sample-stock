@@ -124,9 +124,8 @@ with tab1:
     if samples.empty:
         st.info("还没有样品，先上传或手动添加")
     else:
-        # 删除样品
         del_opts = [f"{r['样品编码']} | {r['样品名称']}" for _, r in samples.iterrows()]
-        del_sel = st.selectbox("选择要删除的样品", del_opts, key="del_sample")
+        del_sel = st.selectbox("选择要删除的样品（编码 | 名称）", del_opts, key="del_sample")
         if st.button("删除该样品"):
             code_del = samples.iloc[del_opts.index(del_sel)]["样品编码"]
             samples = samples[samples["样品编码"] != code_del].reset_index(drop=True)
@@ -147,7 +146,6 @@ with tab2:
         in_date = st.date_input("统一入库日期", value=date.today(), key="batch_in_date")
         st.caption("下面每行填一种样品：选编码、填数量、生产日期。可一次填多行，提交后全部按上面的入库日期记。")
 
-        # 构造多行编辑表
         base_rows = []
         for i in range(5):
             base_rows.append({
@@ -161,11 +159,11 @@ with tab2:
             })
         edit_in = pd.DataFrame(base_rows)
 
-        code_list = [""] + samples["样品编码"].tolist()
+        code_display = [""] + [f"{r['样品编码']} | {r['样品名称']}" for _, r in samples.iterrows()]
         edited = st.data_editor(
             edit_in,
             column_config={
-                "样品编码": st.column_config.SelectboxColumn(options=code_list, required=False),
+                "样品编码": st.column_config.SelectboxColumn(options=code_display, required=False),
                 "样品名称": st.column_config.TextColumn(disabled=True),
                 "规格": st.column_config.TextColumn(disabled=True),
                 "保质期(天)": st.column_config.TextColumn(disabled=True),
@@ -177,9 +175,9 @@ with tab2:
             key="batch_in_editor"
         )
 
-        # 自动带出名称规格保质期
         for idx, r in edited.iterrows():
-            code_val = str(r["样品编码"]).strip()
+            code_raw = str(r["样品编码"]).strip()
+            code_val = code_raw.split("|")[0].strip()
             if code_val:
                 match = samples[samples["样品编码"] == code_val]
                 if not match.empty:
@@ -197,7 +195,8 @@ with tab2:
                 no_base = datetime.now().strftime("%Y%m%d%H%M%S")
                 recs = []
                 for i, (_, r) in enumerate(valid.iterrows()):
-                    code_val = str(r["样品编码"]).strip()
+                    code_raw = str(r["样品编码"]).strip()
+                    code_val = code_raw.split("|")[0].strip()
                     match = samples[samples["样品编码"] == code_val]
                     if match.empty:
                         continue
