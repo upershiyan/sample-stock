@@ -120,22 +120,47 @@ with tab1:
                 st.rerun()
 
     st.divider()
-    st.subheader("当前样品目录")
+    st.subheader("当前样品目录（可直接编辑）")
     if samples.empty:
         st.info("还没有样品，先上传或手动添加")
     else:
-        del_opts = [f"{r['样品编码']} | {r['样品名称']}" for _, r in samples.iterrows()]
-        del_sel = st.selectbox("选择要删除的样品（编码 | 名称）", del_opts, key="del_sample")
-        if st.button("删除该样品"):
-            code_del = samples.iloc[del_opts.index(del_sel)]["样品编码"]
-            samples = samples[samples["样品编码"] != code_del].reset_index(drop=True)
-            st.session_state.samples = samples
-            save(samples, SAMPLES_FILE)
-            st.success(f"已删除编码 {code_del}")
-            st.rerun()
+        edited_samples = st.data_editor(
+            samples,
+            column_config={
+                "样品编码": st.column_config.TextColumn(disabled=True),
+                "样品名称": st.column_config.TextColumn(),
+                "规格": st.column_config.TextColumn(),
+                "类型": st.column_config.SelectboxColumn(options=["单品", "套装"]),
+                "保质期(天)": st.column_config.NumberColumn(min_value=1, step=1),
+                "预警数量(袋)": st.column_config.NumberColumn(min_value=0, step=1),
+                "备注": st.column_config.TextColumn(),
+            },
+            hide_index=True,
+            use_container_width=True,
+            key="sample_editor"
+        )
 
-        st.dataframe(samples, use_container_width=True, hide_index=True)
-        st.caption(f"共 {len(samples)} 条样品")
+        col_save, col_del = st.columns(2)
+        with col_save:
+            if st.button("保存修改", type="primary"):
+                # 编码列被禁用，保持原样
+                edited_samples["样品编码"] = samples["样品编码"].values
+                st.session_state.samples = edited_samples
+                save(edited_samples, SAMPLES_FILE)
+                st.success("已保存修改")
+                st.rerun()
+        with col_del:
+            del_opts = [f"{r['样品编码']} | {r['样品名称']}" for _, r in samples.iterrows()]
+            del_sel = st.selectbox("选择要删除的样品", del_opts, key="del_sample")
+            if st.button("删除该样品"):
+                code_del = samples.iloc[del_opts.index(del_sel)]["样品编码"]
+                samples = samples[samples["样品编码"] != code_del].reset_index(drop=True)
+                st.session_state.samples = samples
+                save(samples, SAMPLES_FILE)
+                st.success(f"已删除编码 {code_del}")
+                st.rerun()
+
+        st.caption(f"共 {len(samples)} 条样品。预警数量、名称等可直接在上表改，改完点“保存修改”。")
 
 # ================= 入库 =================
 with tab2:
