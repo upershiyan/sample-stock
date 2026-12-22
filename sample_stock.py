@@ -10,7 +10,7 @@ SAMPLES_FILE = "samples.csv"
 INBOUND_FILE = "inbound.csv"
 STOCKTAKE_FILE = "stocktake.csv"
 
-SAMPLE_COLS = ["样品编码", "样品名称", "规格", "类型", "保质期(天)", "预警数量(袋)", "备注"]
+SAMPLE_COLS = ["样品编码", "样品名称", "规格", "类型", "包含样品", "保质期(天)", "预警数量(袋)", "备注"]
 INBOUND_COLS = ["入库单号", "样品编码", "样品名称", "规格", "数量(袋)", "生产日期", "保质期(天)", "到期日期", "入库日期", "备注"]
 STOCKTAKE_COLS = ["盘点单号", "盘点日期", "样品编码", "样品名称", "剩余数量(袋)", "备注"]
 
@@ -55,10 +55,64 @@ def parse_int(v, default=0):
         return default
 
 
+def parse_comp(comp_str):
+    """解析 包含样品 字段：A001×2+A002×1"""
+    parts = [p.strip() for p in str(comp_str).split("+") if p.strip()]
+    res = []
+    for p in parts:
+        if "×" in p:
+            c, n = p.split("×", 1)
+        elif "*" in p:
+            c, n = p.split("*", 1)
+        else:
+            c, n = p, "1"
+        res.append((c.strip(), parse_int(n, 1)))
+    return res
+
+
+def set_tree_html(samples_df, inbound_df):
+    """生成套装树状明细 HTML，包含单品批次的生产日期和到期日"""
+    set_samples = samples_df[samples_df["类型"].astype(str).str.strip() == "套装"]
+    if set_samples.empty:
+        return "<p>暂无套装</p>"
+    html = ""
+    for _, sr in set_samples.iterrows():
+        html += f"<div style='margin-bottom:18px'><b>{sr['样品编码']} | {sr['样品名称']}</b>（套装）<ul>"
+        comps = parse_comp(sr.get("包含样品", ""))
+        if not comps:
+            html += "<li>未填写包含样品</li>"
+        for c, n in comps:
+            m = samples_df[samples_df["样品编码"] == c]
+            if m.empty:
+                html += f"<li>{c} × {n}（目录未找到）</li>"
+                continue
+            r = m.iloc[0]
+            html += f"<li>{c} | {r['样品名称']} | {r['规格']} × {n} 包"
+            if inbound_df.empty:
+                html += "<br><span style='color:gray'>暂无入库批次</span>"
+            else:
+                inb = inbound_df[inbound_df["样品编码"] == c].copy()
+                if inb.empty:
+                    html += "<br><span style='color:gray'>暂无入库批次</span>"
+                else:
+                    inb["到期日期"] = pd.to_datetime(inb["到期日期"], errors="coerce")
+                    inb = inb.sort_values("到期日期")
+                    html += "<ul>"
+                    for _, b in inb.iterrows():
+                        prod = b.get("生产日期", "")
+                        exp = b["到期日期"].strftime("%Y-%m-%d") if pd.notna(b["到期日期"]) else ""
+                        qty = b.get("数量(袋)", "")
+                        html += f"<li>生产日期：{prod} ｜ 到期：{exp} ｜ 入库：{qty} 袋</li>"
+                    html += "</ul>"
+            html += "</li>"
+        html += "</ul></div>"
+    return html
+
+
 # ================= 样品目录 =================
 with tab1:
     st.subheader("上传样品目录")
-    st.caption("列名：样品编码、样品名称、规格、类型、保质期(天)、预警数量(袋)、备注。上传会覆盖当前目录。")
+    st.caption("列名：样品编码、样品名称、规格、类型、包含样品、保质期(天)、预警数量(袋)、备注。上传会覆盖当前目录。")
 
     uploaded = st.file_uploader("选择样品目录文件", type=["csv", "xlsx"])
     if uploaded is not None:
@@ -71,7 +125,8 @@ with tab1:
             rename_map = {
                 "编码": "样品编码", "样品名": "样品名称", "名称": "样品名称",
                 "保质期": "保质期(天)", "保质期天数": "保质期(天)", "保质期（天）": "保质期(天)",
-                "预警数量": "预警数量(袋)", "预警": "预警数量(袋)"
+                "预警数量": "预警数量(袋)", "预警": "预警数量(袋)",
+                "包含": "包含样品", "组成": "包含样品"
             }
             df_up = df_up.rename(columns=rename_map)
             for c in SAMPLE_COLS:
@@ -98,9 +153,10 @@ with tab1:
         name = c2.text_input("样品名称*")
         spec = c3.text_input("规格*", value="40g/袋")
         c4, c5, c6 = st.columns(3)
-        typ = c4.selectbox("类型", ["单品", "套装"])
+        typ = c4.selectbox("类型", ["单品", "成品", "套装"])
         days = c5.number_input("保质期(天)*", min_value=1, step=1, value=360)
         warn_qty = c6.number_input("预警数量(袋)", min_value=0, step=1, value=0)
+        comp = st.text_input("包含样品（仅套装填，格式：编码×包数+编码×包数，如 A001×2+A002×1）")
         remark = st.text_input("备注")
         if st.form_submit_button("保存样品"):
             if not code or not name or not spec:
@@ -110,7 +166,8 @@ with tab1:
             else:
                 new = pd.DataFrame([{
                     "样品编码": code, "样品名称": name, "规格": spec,
-                    "类型": typ, "保质期(天)": int(days),
+                    "类型": typ, "包含样品": comp if typ == "套装" else "",
+                    "保质期(天)": int(days),
                     "预警数量(袋)": int(warn_qty), "备注": remark
                 }])
                 samples = pd.concat([samples, new], ignore_index=True)
@@ -130,7 +187,8 @@ with tab1:
                 "样品编码": st.column_config.TextColumn(disabled=True),
                 "样品名称": st.column_config.TextColumn(),
                 "规格": st.column_config.TextColumn(),
-                "类型": st.column_config.SelectboxColumn(options=["单品", "套装"]),
+                "类型": st.column_config.SelectboxColumn(options=["单品", "成品", "套装"]),
+                "包含样品": st.column_config.TextColumn(help="套装填：编码×包数+编码×包数"),
                 "保质期(天)": st.column_config.NumberColumn(min_value=1, step=1),
                 "预警数量(袋)": st.column_config.NumberColumn(min_value=0, step=1),
                 "备注": st.column_config.TextColumn(),
@@ -143,7 +201,6 @@ with tab1:
         col_save, col_del = st.columns(2)
         with col_save:
             if st.button("保存修改", type="primary"):
-                # 编码列被禁用，保持原样
                 edited_samples["样品编码"] = samples["样品编码"].values
                 st.session_state.samples = edited_samples
                 save(edited_samples, SAMPLES_FILE)
@@ -161,6 +218,10 @@ with tab1:
                 st.rerun()
 
         st.caption(f"共 {len(samples)} 条样品。预警数量、名称等可直接在上表改，改完点“保存修改”。")
+
+    st.divider()
+    st.subheader("套装包含明细（树状）")
+    st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
 
 # ================= 入库 =================
 with tab2:
@@ -329,8 +390,26 @@ with tab3:
         st.subheader("盘点记录")
         if not stocktake.empty:
             st.dataframe(stocktake, use_container_width=True, hide_index=True)
+
+            st.subheader("删除盘点记录")
+            del_opts = [
+                f"{r['盘点单号']} | {r['盘点日期']} | {r['样品编码']} | {r['样品名称']} | 剩余{int(float(r['剩余数量(袋)']))}袋"
+                for _, r in stocktake.iterrows()
+            ]
+            del_sel = st.selectbox("选择要删除的盘点记录", del_opts, key="del_stocktake")
+            if st.button("删除该盘点记录"):
+                idx_del = del_opts.index(del_sel)
+                stocktake = stocktake.drop(stocktake.index[idx_del]).reset_index(drop=True)
+                st.session_state.stocktake = stocktake
+                save(stocktake, STOCKTAKE_FILE)
+                st.success("已删除该盘点记录")
+                st.rerun()
         else:
             st.info("暂无盘点记录")
+
+        st.divider()
+        st.subheader("套装包含明细（树状）")
+        st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
 
 # ================= 库存与预警 =================
 with tab4:
@@ -358,6 +437,10 @@ with tab4:
                          use_container_width=True, hide_index=True)
         else:
             st.success("库存均高于预警数量")
+
+        st.divider()
+        st.subheader("套装包含明细（树状）")
+        st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
 
         st.divider()
         st.subheader("⚠️ 保质期预警（到期前 30 天）")
