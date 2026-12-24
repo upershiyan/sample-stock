@@ -54,7 +54,10 @@ stocktake = ensure_cols(st.session_state.stocktake, STOCKTAKE_COLS)
 
 st.title("🧪 样品库存管理（单品 / 套装 / 成品分开）")
 
-
+if "msg" in st.session_state and st.session_state["msg"]:
+    st.success(st.session_state["msg"])
+    st.session_state["msg"] = ""
+    
 def parse_int(v, default=0):
     try:
         return int(float(str(v).strip()))
@@ -166,6 +169,7 @@ with tab1:
             if st.button("确认导入并覆盖样品目录", type="primary"):
                 st.session_state.samples = df_up
                 save(df_up, SAMPLES_FILE)
+                st.session_state["msg"] = f"样品目录导入成功，共 {len(df_up)} 条"
                 st.rerun()
         except Exception as e:
             st.error(f"读取失败：{e}")
@@ -189,9 +193,46 @@ with tab1:
                     stk = ensure_cols(xls["盘点记录"], STOCKTAKE_COLS)
                     st.session_state.stocktake = stk
                     save(stk, STOCKTAKE_FILE)
+                st.session_state["msg"] = "已恢复全部数据"
                 st.rerun()
         except Exception as e:
             st.error(f"恢复失败：{e}")
+
+    st.divider()
+    st.subheader("当前样品目录（可直接编辑）")
+    if not samples.empty:
+        edited_samples = st.data_editor(
+            samples,
+            column_config={
+                "样品编码": st.column_config.TextColumn(disabled=True),
+                "类型": st.column_config.SelectboxColumn(options=["单品", "成品", "套装"]),
+                "保质期(天)": st.column_config.NumberColumn(min_value=1, step=1),
+                "预警数量(袋)": st.column_config.NumberColumn(min_value=0, step=1),
+            },
+            hide_index=True, use_container_width=True, key="sample_editor"
+        )
+        col_save, col_del = st.columns(2)
+        with col_save:
+            if st.button("保存修改", type="primary"):
+                if len(edited_samples) == len(samples):
+                    edited_samples["样品编码"] = samples.reset_index(drop=True)["样品编码"].values
+                    st.session_state.samples = edited_samples.reset_index(drop=True)
+                    save(st.session_state.samples, SAMPLES_FILE)
+                    st.session_state["msg"] = "样品目录修改已保存"
+                    st.rerun()
+                else:
+                    st.error("行数变化，请刷新重试")
+        with col_del:
+            del_opts = [f"{r['样品编码']} | {r['样品名称']} | {r['类型']}" for _, r in samples.iterrows()]
+            del_sel = st.selectbox("选择要删除的样品", del_opts, key="del_sample")
+            if st.button("删除该样品"):
+                code_del = samples.iloc[del_opts.index(del_sel)]["样品编码"]
+                samples = samples[samples["样品编码"] != code_del].reset_index(drop=True)
+                st.session_state.samples = samples
+                save(samples, SAMPLES_FILE)
+                st.session_state["msg"] = f"已删除样品 {code_del}"
+                st.rerun()
+        show_by_type(samples, SAMPLE_COLS)
 
     st.divider()
     st.subheader("手动新增样品")
@@ -220,41 +261,8 @@ with tab1:
                 samples = pd.concat([samples, new], ignore_index=True)
                 st.session_state.samples = samples
                 save(samples, SAMPLES_FILE)
+                st.session_state["msg"] = f"已新增样品：{name}"
                 st.rerun()
-
-    st.divider()
-    st.subheader("当前样品目录（可直接编辑）")
-    if not samples.empty:
-        edited_samples = st.data_editor(
-            samples,
-            column_config={
-                "样品编码": st.column_config.TextColumn(disabled=True),
-                "类型": st.column_config.SelectboxColumn(options=["单品", "成品", "套装"]),
-                "保质期(天)": st.column_config.NumberColumn(min_value=1, step=1),
-                "预警数量(袋)": st.column_config.NumberColumn(min_value=0, step=1),
-            },
-            hide_index=True, use_container_width=True, key="sample_editor"
-        )
-        col_save, col_del = st.columns(2)
-        with col_save:
-            if st.button("保存修改", type="primary"):
-                if len(edited_samples) == len(samples):
-                    edited_samples["样品编码"] = samples.reset_index(drop=True)["样品编码"].values
-                    st.session_state.samples = edited_samples.reset_index(drop=True)
-                    save(st.session_state.samples, SAMPLES_FILE)
-                    st.rerun()
-                else:
-                    st.error("行数变化，请刷新重试")
-        with col_del:
-            del_opts = [f"{r['样品编码']} | {r['样品名称']} | {r['类型']}" for _, r in samples.iterrows()]
-            del_sel = st.selectbox("选择要删除的样品", del_opts, key="del_sample")
-            if st.button("删除该样品"):
-                code_del = samples.iloc[del_opts.index(del_sel)]["样品编码"]
-                samples = samples[samples["样品编码"] != code_del].reset_index(drop=True)
-                st.session_state.samples = samples
-                save(samples, SAMPLES_FILE)
-                st.rerun()
-        show_by_type(samples, SAMPLE_COLS)
 
     st.divider()
     st.subheader("套装包含明细（树状）")
@@ -326,12 +334,42 @@ with tab2:
                         inbound = pd.concat([inbound, pd.DataFrame(recs)], ignore_index=True)
                         st.session_state.inbound = inbound
                         save(inbound, INBOUND_FILE)
-                        st.success(f"新增 {len(recs)} 条，跳过重复 {skipped_dup} 条")
+                        st.session_state["msg"] = f"入库成功，新增 {len(recs)} 条，跳过重复 {skipped_dup} 条"
                         st.rerun()
                     else:
                         st.warning(f"无新增（跳过重复 {skipped_dup} 条）")
             except Exception as e:
                 st.error(f"读取失败：{e}")
+
+        st.divider()
+        st.subheader("入库记录（可修改/删除）")
+        if not inbound.empty:
+            edited_inb = st.data_editor(
+                inbound,
+                column_config={
+                    "入库单号": st.column_config.TextColumn(disabled=True),
+                    "样品编码": st.column_config.TextColumn(disabled=True),
+                    "样品名称": st.column_config.TextColumn(disabled=True),
+                    "数量(袋)": st.column_config.NumberColumn(min_value=1, step=1),
+                },
+                hide_index=True, use_container_width=True, key="inbound_editor"
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("保存入库修改", type="primary"):
+                    st.session_state.inbound = edited_inb
+                    save(edited_inb, INBOUND_FILE)
+                    st.session_state["msg"] = "入库记录修改已保存"
+                    st.rerun()
+            with c2:
+                del_opts_in = [f"{r['入库单号']} | {r['样品名称']} | {r['数量(袋)']}袋" for _, r in inbound.iterrows()]
+                del_sel_in = st.selectbox("选择要删除的入库记录", del_opts_in, key="del_inbound")
+                if st.button("删除该入库记录"):
+                    inbound = inbound.drop(inbound.index[del_opts_in.index(del_sel_in)]).reset_index(drop=True)
+                    st.session_state.inbound = inbound
+                    save(inbound, INBOUND_FILE)
+                    st.session_state["msg"] = "已删除该入库记录"
+                    st.rerun()
 
         st.divider()
         st.markdown("### 方式二：手动录入（60 行）")
@@ -378,38 +416,10 @@ with tab2:
                 inbound = pd.concat([inbound, pd.DataFrame(recs)], ignore_index=True)
                 st.session_state.inbound = inbound
                 save(inbound, INBOUND_FILE)
+                st.session_state["msg"] = f"手动入库成功，新增 {len(recs)} 条，跳过重复 {skipped_dup} 条"
                 st.rerun()
             else:
                 st.warning(f"无新增（跳过重复 {skipped_dup} 条）")
-
-        st.divider()
-        st.subheader("入库记录（可修改/删除）")
-        if not inbound.empty:
-            edited_inb = st.data_editor(
-                inbound,
-                column_config={
-                    "入库单号": st.column_config.TextColumn(disabled=True),
-                    "样品编码": st.column_config.TextColumn(disabled=True),
-                    "样品名称": st.column_config.TextColumn(disabled=True),
-                    "数量(袋)": st.column_config.NumberColumn(min_value=1, step=1),
-                },
-                hide_index=True, use_container_width=True, key="inbound_editor"
-            )
-            c1, c2 = st.columns(2)
-            with c1:
-                if st.button("保存入库修改", type="primary"):
-                    st.session_state.inbound = edited_inb
-                    save(edited_inb, INBOUND_FILE)
-                    st.rerun()
-            with c2:
-                del_opts_in = [f"{r['入库单号']} | {r['样品名称']} | {r['数量(袋)']}袋" for _, r in inbound.iterrows()]
-                del_sel_in = st.selectbox("选择要删除的入库记录", del_opts_in, key="del_inbound")
-                if st.button("删除该入库记录"):
-                    inbound = inbound.drop(inbound.index[del_opts_in.index(del_sel_in)]).reset_index(drop=True)
-                    st.session_state.inbound = inbound
-                    save(inbound, INBOUND_FILE)
-                    st.rerun()
-
 # ================= 3. 批量盘点 =================
 with tab3:
     st.subheader("批量盘点（按入库批次，支持上传或手动）")
@@ -585,6 +595,9 @@ with tab5:
     st.subheader("区间使用量（按批次相邻两次盘点）")
     if not stocktake.empty and not inbound.empty:
         type_map = dict(zip(samples["样品编码"].astype(str), samples["类型"].astype(str))) if not samples.empty else {}
+        inb_map_prod = dict(zip(inbound["入库单号"].astype(str), inbound["生产日期"].astype(str)))
+        inb_map_exp = dict(zip(inbound["入库单号"].astype(str), inbound["到期日期"].astype(str)))
+
         stk = stocktake.copy()
         stk["盘点日期"] = pd.to_datetime(stk["盘点日期"], errors="coerce")
         stk["剩余数量(袋)"] = pd.to_numeric(stk["剩余数量(袋)"], errors="coerce").fillna(0)
@@ -594,10 +607,12 @@ with tab5:
             g = g.reset_index(drop=True)
             for i in range(1, len(g)):
                 prev, cur = g.iloc[i - 1], g.iloc[i]
+                prod_date = str(cur.get("生产日期", "")).strip() or inb_map_prod.get(str(ino), "")
+                exp_date = str(cur.get("到期日期", "")).strip() or inb_map_exp.get(str(ino), "")
                 records.append({
                     "入库单号": ino, "样品编码": code, "样品名称": cur["样品名称"],
                     "类型": type_map.get(str(code), cur.get("类型", "")),
-                    "生产日期": cur.get("生产日期", ""), "到期日期": cur.get("到期日期", ""),
+                    "生产日期": prod_date, "到期日期": exp_date,
                     "区间开始": prev["盘点日期"].strftime("%Y-%m-%d"),
                     "区间结束": cur["盘点日期"].strftime("%Y-%m-%d"),
                     "上月剩余": prev["剩余数量(袋)"], "本次剩余": cur["剩余数量(袋)"],
@@ -606,6 +621,7 @@ with tab5:
         if records:
             usage_df = pd.DataFrame(records)
             usage_df["月份"] = pd.to_datetime(usage_df["区间结束"]).dt.strftime("%Y-%m")
+            st.success(f"已统计使用量，共 {len(usage_df)} 条")
             st.dataframe(usage_df, use_container_width=True, hide_index=True)
 
             pivot = usage_df.pivot_table(index=["类型", "样品名称"], columns="月份", values="使用量(袋)", aggfunc="sum", fill_value=0)
