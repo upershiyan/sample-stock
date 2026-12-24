@@ -15,30 +15,21 @@ INBOUND_COLS = ["入库单号", "样品编码", "样品名称", "规格", "类�
 STOCKTAKE_COLS = ["盘点单号", "盘点日期", "入库单号", "样品编码", "样品名称", "类型", "生产日期", "到期日期", "剩余数量(袋)", "备注"]
 
 
-def ensure_cols(df, cols, defaults=None):
+def ensure_cols(df, cols):
     df = df.copy()
     for c in cols:
         if c not in df.columns:
-            if defaults and c in defaults:
-                df[c] = defaults[c]
-            else:
-                df[c] = ""
+            df[c] = ""
     return df[cols].fillna("")
 
 
 def load(path, cols):
     if os.path.exists(path):
         df = pd.read_csv(path, dtype=str)
-        # 兼容旧列名
         rename_map = {
-            "数量": "数量(袋)",
-            "剩余数量": "剩余数量(袋)",
-            "预警数量": "预警数量(袋)",
-            "保质期": "保质期(天)",
-            "保质期（天）": "保质期(天)",
-            "保质期天数": "保质期(天)",
-            "编码": "样品编码",
-            "名称": "样品名称",
+            "数量": "数量(袋)", "剩余数量": "剩余数量(袋)", "预警数量": "预警数量(袋)",
+            "保质期": "保质期(天)", "保质期（天）": "保质期(天)", "保质期天数": "保质期(天)",
+            "编码": "样品编码", "名称": "样品名称"
         }
         df = df.rename(columns=rename_map)
         return ensure_cols(df, cols)
@@ -57,9 +48,9 @@ for key, path, cols in [
     if key not in st.session_state:
         st.session_state[key] = load(path, cols)
 
-samples = st.session_state.samples
-inbound = st.session_state.inbound
-stocktake = st.session_state.stocktake
+samples = ensure_cols(st.session_state.samples, SAMPLE_COLS)
+inbound = ensure_cols(st.session_state.inbound, INBOUND_COLS)
+stocktake = ensure_cols(st.session_state.stocktake, STOCKTAKE_COLS)
 
 st.title("🧪 样品库存管理（单品 / 套装 / 成品分开）")
 
@@ -90,8 +81,6 @@ def make_inbound_key(code, prod_date, in_date, qty):
 
 
 def set_tree_html(samples_df, inbound_df):
-    if samples_df.empty:
-        return "<p>暂无套装</p>"
     sdf = ensure_cols(samples_df, SAMPLE_COLS)
     indf = ensure_cols(inbound_df, INBOUND_COLS)
     set_samples = sdf[sdf["类型"].astype(str).str.strip() == "套装"]
@@ -129,9 +118,6 @@ def set_tree_html(samples_df, inbound_df):
 
 
 def show_by_type(df, cols_show):
-    if df.empty:
-        st.caption("暂无数据")
-        return
     df = ensure_cols(df, cols_show)
     for t in ["单品", "套装", "成品"]:
         sub = df[df["类型"].astype(str).str.strip() == t]
@@ -145,9 +131,9 @@ def show_by_type(df, cols_show):
 # ===== 一键下载全部数据 =====
 buffer_all = BytesIO()
 with pd.ExcelWriter(buffer_all, engine="openpyxl") as writer:
-    ensure_cols(samples, SAMPLE_COLS).to_excel(writer, index=False, sheet_name="样品目录")
-    ensure_cols(inbound, INBOUND_COLS).to_excel(writer, index=False, sheet_name="入库记录")
-    ensure_cols(stocktake, STOCKTAKE_COLS).to_excel(writer, index=False, sheet_name="盘点记录")
+    samples.to_excel(writer, index=False, sheet_name="样品目录")
+    inbound.to_excel(writer, index=False, sheet_name="入库记录")
+    stocktake.to_excel(writer, index=False, sheet_name="盘点记录")
 buffer_all.seek(0)
 
 st.download_button(
@@ -174,13 +160,12 @@ with tab1:
                 df_up = pd.read_csv(uploaded, dtype=str)
             else:
                 df_up = pd.read_excel(uploaded, dtype=str)
-            rename_map = {
+            df_up = df_up.rename(columns={
                 "编码": "样品编码", "样品名": "样品名称", "名称": "样品名称",
                 "保质期": "保质期(天)", "保质期天数": "保质期(天)", "保质期（天）": "保质期(天)",
                 "预警数量": "预警数量(袋)", "预警": "预警数量(袋)",
                 "包含": "包含样品", "组成": "包含样品"
-            }
-            df_up = df_up.rename(columns=rename_map)
+            })
             df_up = ensure_cols(df_up, SAMPLE_COLS)
             st.success(f"读取成功，共 {len(df_up)} 条")
             show_by_type(df_up, SAMPLE_COLS)
@@ -253,7 +238,6 @@ with tab1:
     if samples.empty:
         st.info("还没有样品，先上传或手动添加")
     else:
-        samples = ensure_cols(samples, SAMPLE_COLS)
         edited_samples = st.data_editor(
             samples,
             column_config={
@@ -308,7 +292,6 @@ with tab2:
     if samples.empty:
         st.info("请先上传或添加样品目录")
     else:
-        inbound = ensure_cols(inbound, INBOUND_COLS)
         existing_keys = set(
             make_inbound_key(r["样品编码"], r["生产日期"], r["入库日期"], r["数量(袋)"])
             for _, r in inbound.iterrows() if str(r["样品编码"]).strip()
@@ -405,7 +388,6 @@ with tab2:
         st.divider()
         st.markdown("### 方式二：手动录入（60 行）")
         in_date = st.date_input("统一入库日期", value=date.today(), key="batch_in_date")
-
         base_rows = []
         for i in range(60):
             base_rows.append({
@@ -440,8 +422,6 @@ with tab2:
                     edited.at[idx, "规格"] = match.iloc[0]["规格"]
                     edited.at[idx, "类型"] = match.iloc[0]["类型"]
                     edited.at[idx, "保质期(天)"] = match.iloc[0]["保质期(天)"]
-
-        st.dataframe(edited[["样品编码", "样品名称", "规格", "类型", "保质期(天)"]], use_container_width=True, hide_index=True)
 
         if st.button("提交手动入库", type="primary"):
             valid = edited[(edited["样品编码"].astype(str).str.strip() != "") & (edited["数量(袋)"].fillna(0) > 0)]
@@ -520,10 +500,7 @@ with tab2:
                     st.success("已保存入库修改")
                     st.rerun()
             with col_del_in:
-                del_opts_in = [
-                    f"{r['入库单号']} | {r['样品名称']} | 生产{r['生产日期']} | {r['数量(袋)']}袋"
-                    for _, r in inbound.iterrows()
-                ]
+                del_opts_in = [f"{r['入库单号']} | {r['样品名称']} | 生产{r['生产日期']} | {r['数量(袋)']}袋" for _, r in inbound.iterrows()]
                 del_sel_in = st.selectbox("选择要删除的入库记录", del_opts_in, key="del_inbound")
                 if st.button("删除该入库记录"):
                     idx_del = del_opts_in.index(del_sel_in)
@@ -546,14 +523,12 @@ with tab2:
 
 # ================= 批量盘点 =================
 with tab3:
-    st.subheader("批量盘点（按入库批次，支持上传 Excel 或手动录入）")
+    st.subheader("批量盘点（支持上传 Excel 或手动录入）")
     if samples.empty:
         st.info("请先上传或添加样品目录")
     elif inbound.empty:
         st.info("还没有入库记录，先入库再盘点")
     else:
-        inbound = ensure_cols(inbound, INBOUND_COLS)
-        stocktake = ensure_cols(stocktake, STOCKTAKE_COLS)
         st_date = st.date_input("统一盘点日期", value=date.today(), key="st_date")
 
         inb = inbound.copy()
@@ -571,7 +546,7 @@ with tab3:
                 last_remain[ino] = g.iloc[-1]["剩余数量(袋)"]
 
         st.markdown("### 方式一：上传盘点 Excel")
-        st.caption("Excel 列名：入库单号、样品编码、剩余数量(袋)、盘点日期（可选，默认用上面统一日期）、备注。只填要盘的批次即可。")
+        st.caption("Excel 列名：入库单号、样品编码、剩余数量(袋)、盘点日期（可选）、备注。")
         up_st = st.file_uploader("选择盘点 Excel/CSV", type=["xlsx", "csv"], key="stocktake_upload")
         if up_st is not None:
             try:
@@ -711,4 +686,22 @@ with tab3:
                     "样品编码": st.column_config.TextColumn(disabled=True),
                     "样品名称": st.column_config.TextColumn(disabled=True),
                     "类型": st.column_config.TextColumn(disabled=True),
-                    "剩余数量(袋
+                    "生产日期": st.column_config.TextColumn(disabled=True),
+                    "到期日期": st.column_config.TextColumn(disabled=True),
+                    "剩余数量(袋)": st.column_config.NumberColumn(min_value=0, step=1),
+                    "盘点日期": st.column_config.TextColumn(),
+                    "备注": st.column_config.TextColumn(),
+                },
+                hide_index=True,
+                use_container_width=True,
+                key="stocktake_editor_record"
+            )
+            col_save_st, col_del_st = st.columns(2)
+            with col_save_st:
+                if st.button("保存盘点修改", type="primary"):
+                    st.session_state.stocktake = edited_stk
+                    save(edited_stk, STOCKTAKE_FILE)
+                    st.success("已保存盘点修改")
+                    st.rerun()
+            with col_del_st:
+                del_op
