@@ -15,13 +15,33 @@ INBOUND_COLS = ["入库单号", "样品编码", "样品名称", "规格", "类�
 STOCKTAKE_COLS = ["盘点单号", "盘点日期", "入库单号", "样品编码", "样品名称", "类型", "生产日期", "到期日期", "剩余数量(袋)", "备注"]
 
 
+def ensure_cols(df, cols, defaults=None):
+    df = df.copy()
+    for c in cols:
+        if c not in df.columns:
+            if defaults and c in defaults:
+                df[c] = defaults[c]
+            else:
+                df[c] = ""
+    return df[cols].fillna("")
+
+
 def load(path, cols):
     if os.path.exists(path):
         df = pd.read_csv(path, dtype=str)
-        for c in cols:
-            if c not in df.columns:
-                df[c] = ""
-        return df[cols]
+        # 兼容旧列名
+        rename_map = {
+            "数量": "数量(袋)",
+            "剩余数量": "剩余数量(袋)",
+            "预警数量": "预警数量(袋)",
+            "保质期": "保质期(天)",
+            "保质期（天）": "保质期(天)",
+            "保质期天数": "保质期(天)",
+            "编码": "样品编码",
+            "名称": "样品名称",
+        }
+        df = df.rename(columns=rename_map)
+        return ensure_cols(df, cols)
     return pd.DataFrame(columns=cols)
 
 
@@ -70,7 +90,11 @@ def make_inbound_key(code, prod_date, in_date, qty):
 
 
 def set_tree_html(samples_df, inbound_df):
-    set_samples = samples_df[samples_df["类型"].astype(str).str.strip() == "套装"]
+    if samples_df.empty:
+        return "<p>暂无套装</p>"
+    sdf = ensure_cols(samples_df, SAMPLE_COLS)
+    indf = ensure_cols(inbound_df, INBOUND_COLS)
+    set_samples = sdf[sdf["类型"].astype(str).str.strip() == "套装"]
     if set_samples.empty:
         return "<p>暂无套装</p>"
     html = ""
@@ -80,50 +104,50 @@ def set_tree_html(samples_df, inbound_df):
         if not comps:
             html += "<li>未填写包含样品</li>"
         for c, n in comps:
-            m = samples_df[samples_df["样品编码"] == c]
+            m = sdf[sdf["样品编码"] == c]
             if m.empty:
                 html += f"<li>{c} × {n}（目录未找到）</li>"
                 continue
             r = m.iloc[0]
             html += f"<li>{c} | {r['样品名称']} | {r['规格']} × {n} 包"
-            if inbound_df.empty:
+            inb = indf[indf["样品编码"] == c].copy()
+            if inb.empty:
                 html += "<br><span style='color:gray'>暂无入库批次</span>"
             else:
-                inb = inbound_df[inbound_df["样品编码"] == c].copy()
-                if inb.empty:
-                    html += "<br><span style='color:gray'>暂无入库批次</span>"
-                else:
-                    inb["到期日期"] = pd.to_datetime(inb["到期日期"], errors="coerce")
-                    inb = inb.sort_values("到期日期")
-                    html += "<ul>"
-                    for _, b in inb.iterrows():
-                        prod = b.get("生产日期", "")
-                        exp = b["到期日期"].strftime("%Y-%m-%d") if pd.notna(b["到期日期"]) else ""
-                        qty = b.get("数量(袋)", "")
-                        html += f"<li>生产日期：{prod} ｜ 到期：{exp} ｜ 入库：{qty} 袋</li>"
-                    html += "</ul>"
+                inb["到期日期"] = pd.to_datetime(inb["到期日期"], errors="coerce")
+                inb = inb.sort_values("到期日期")
+                html += "<ul>"
+                for _, b in inb.iterrows():
+                    prod = b.get("生产日期", "")
+                    exp = b["到期日期"].strftime("%Y-%m-%d") if pd.notna(b["到期日期"]) else ""
+                    qty = b.get("数量(袋)", "")
+                    html += f"<li>生产日期：{prod} ｜ 到期：{exp} ｜ 入库：{qty} 袋</li>"
+                html += "</ul>"
             html += "</li>"
         html += "</ul></div>"
     return html
 
 
 def show_by_type(df, cols_show):
+    if df.empty:
+        st.caption("暂无数据")
+        return
+    df = ensure_cols(df, cols_show)
     for t in ["单品", "套装", "成品"]:
         sub = df[df["类型"].astype(str).str.strip() == t]
         st.markdown(f"**{t}**（{len(sub)} 条）")
         if sub.empty:
             st.caption("暂无")
         else:
-            show_cols = [c for c in cols_show if c in sub.columns]
-            st.dataframe(sub[show_cols], use_container_width=True, hide_index=True)
+            st.dataframe(sub[cols_show], use_container_width=True, hide_index=True)
 
 
 # ===== 一键下载全部数据 =====
 buffer_all = BytesIO()
 with pd.ExcelWriter(buffer_all, engine="openpyxl") as writer:
-    samples.to_excel(writer, index=False, sheet_name="样品目录")
-    inbound.to_excel(writer, index=False, sheet_name="入库记录")
-    stocktake.to_excel(writer, index=False, sheet_name="盘点记录")
+    ensure_cols(samples, SAMPLE_COLS).to_excel(writer, index=False, sheet_name="样品目录")
+    ensure_cols(inbound, INBOUND_COLS).to_excel(writer, index=False, sheet_name="入库记录")
+    ensure_cols(stocktake, STOCKTAKE_COLS).to_excel(writer, index=False, sheet_name="盘点记录")
 buffer_all.seek(0)
 
 st.download_button(
@@ -150,7 +174,6 @@ with tab1:
                 df_up = pd.read_csv(uploaded, dtype=str)
             else:
                 df_up = pd.read_excel(uploaded, dtype=str)
-
             rename_map = {
                 "编码": "样品编码", "样品名": "样品名称", "名称": "样品名称",
                 "保质期": "保质期(天)", "保质期天数": "保质期(天)", "保质期（天）": "保质期(天)",
@@ -158,14 +181,9 @@ with tab1:
                 "包含": "包含样品", "组成": "包含样品"
             }
             df_up = df_up.rename(columns=rename_map)
-            for c in SAMPLE_COLS:
-                if c not in df_up.columns:
-                    df_up[c] = ""
-            df_up = df_up[SAMPLE_COLS].fillna("")
-
+            df_up = ensure_cols(df_up, SAMPLE_COLS)
             st.success(f"读取成功，共 {len(df_up)} 条")
             show_by_type(df_up, SAMPLE_COLS)
-
             if st.button("确认导入并覆盖样品目录", type="primary"):
                 st.session_state.samples = df_up
                 save(df_up, SAMPLES_FILE)
@@ -182,27 +200,17 @@ with tab1:
             xls = pd.read_excel(restore_file, sheet_name=None, dtype=str)
             if st.button("确认恢复", type="primary"):
                 if "样品目录" in xls:
-                    s = xls["样品目录"].fillna("")
-                    for c in SAMPLE_COLS:
-                        if c not in s.columns:
-                            s[c] = ""
-                    s = s[SAMPLE_COLS]
+                    s = ensure_cols(xls["样品目录"], SAMPLE_COLS)
                     st.session_state.samples = s
                     save(s, SAMPLES_FILE)
                 if "入库记录" in xls:
-                    inb = xls["入库记录"].fillna("")
-                    for c in INBOUND_COLS:
-                        if c not in inb.columns:
-                            inb[c] = ""
-                    inb = inb[INBOUND_COLS]
+                    inb = xls["入库记录"].rename(columns={"数量": "数量(袋)"})
+                    inb = ensure_cols(inb, INBOUND_COLS)
                     st.session_state.inbound = inb
                     save(inb, INBOUND_FILE)
                 if "盘点记录" in xls:
-                    stk = xls["盘点记录"].fillna("")
-                    for c in STOCKTAKE_COLS:
-                        if c not in stk.columns:
-                            stk[c] = ""
-                    stk = stk[STOCKTAKE_COLS]
+                    stk = xls["盘点记录"].rename(columns={"剩余数量": "剩余数量(袋)"})
+                    stk = ensure_cols(stk, STOCKTAKE_COLS)
                     st.session_state.stocktake = stk
                     save(stk, STOCKTAKE_FILE)
                 st.success("已恢复全部数据")
@@ -221,7 +229,7 @@ with tab1:
         typ = c4.selectbox("类型", ["单品", "成品", "套装"])
         days = c5.number_input("保质期(天)*", min_value=1, step=1, value=360)
         warn_qty = c6.number_input("预警数量(袋)", min_value=0, step=1, value=0)
-        comp = st.text_input("包含样品（仅套装填，格式：编码×包数+编码×包数，如 A001×2+A002×1）")
+        comp = st.text_input("包含样品（仅套装填，格式：编码×包数+编码×包数）")
         remark = st.text_input("备注")
         if st.form_submit_button("保存样品"):
             if not code or not name or not spec:
@@ -232,8 +240,7 @@ with tab1:
                 new = pd.DataFrame([{
                     "样品编码": code, "样品名称": name, "规格": spec,
                     "类型": typ, "包含样品": comp if typ == "套装" else "",
-                    "保质期(天)": int(days),
-                    "预警数量(袋)": int(warn_qty), "备注": remark
+                    "保质期(天)": int(days), "预警数量(袋)": int(warn_qty), "备注": remark
                 }])
                 samples = pd.concat([samples, new], ignore_index=True)
                 st.session_state.samples = samples
@@ -246,6 +253,7 @@ with tab1:
     if samples.empty:
         st.info("还没有样品，先上传或手动添加")
     else:
+        samples = ensure_cols(samples, SAMPLE_COLS)
         edited_samples = st.data_editor(
             samples,
             column_config={
@@ -300,13 +308,14 @@ with tab2:
     if samples.empty:
         st.info("请先上传或添加样品目录")
     else:
+        inbound = ensure_cols(inbound, INBOUND_COLS)
         existing_keys = set(
             make_inbound_key(r["样品编码"], r["生产日期"], r["入库日期"], r["数量(袋)"])
-            for _, r in inbound.iterrows()
+            for _, r in inbound.iterrows() if str(r["样品编码"]).strip()
         )
 
         st.markdown("### 方式一：上传 Excel 批量入库")
-        st.caption("Excel 列名：样品编码、生产日期、数量(袋)、入库日期、备注。重复记录会自动跳过并提示。")
+        st.caption("Excel 列名：样品编码、生产日期、数量(袋)、入库日期、备注。重复记录会自动跳过。")
         up_in = st.file_uploader("选择入库 Excel/CSV", type=["xlsx", "csv"], key="inbound_upload")
         if up_in is not None:
             try:
@@ -314,12 +323,11 @@ with tab2:
                     df_in = pd.read_csv(up_in, dtype=str)
                 else:
                     df_in = pd.read_excel(up_in, dtype=str)
-                rename_in = {
+                df_in = df_in.rename(columns={
                     "编码": "样品编码", "样品名": "样品名称",
                     "数量": "数量(袋)", "生产日期": "生产日期",
                     "入库日期": "入库日期", "备注": "备注"
-                }
-                df_in = df_in.rename(columns=rename_in)
+                })
                 for c in ["样品编码", "生产日期", "数量(袋)"]:
                     if c not in df_in.columns:
                         df_in[c] = ""
@@ -329,7 +337,6 @@ with tab2:
                     df_in["备注"] = ""
                 df_in = df_in.fillna("")
 
-                # 标记重复
                 dup_flags = []
                 for _, r in df_in.iterrows():
                     code_val = str(r["样品编码"]).strip()
@@ -406,7 +413,6 @@ with tab2:
                 "保质期(天)": "", "数量(袋)": 0, "生产日期": date.today(), "备注": ""
             })
         edit_in = pd.DataFrame(base_rows)
-
         code_display = [""] + [f"{r['样品编码']} | {r['样品名称']} | {r['类型']}" for _, r in samples.iterrows()]
         edited = st.data_editor(
             edit_in,
@@ -506,7 +512,6 @@ with tab2:
                 use_container_width=True,
                 key="inbound_editor"
             )
-
             col_save_in, col_del_in = st.columns(2)
             with col_save_in:
                 if st.button("保存入库修改", type="primary"):
@@ -541,13 +546,15 @@ with tab2:
 
 # ================= 批量盘点 =================
 with tab3:
-    st.subheader("批量盘点（按入库批次逐条盘，区分生产日期/到期日）")
+    st.subheader("批量盘点（按入库批次，支持上传 Excel 或手动录入）")
     if samples.empty:
         st.info("请先上传或添加样品目录")
     elif inbound.empty:
         st.info("还没有入库记录，先入库再盘点")
     else:
-        st_date = st.date_input("盘点日期", value=date.today(), key="st_date")
+        inbound = ensure_cols(inbound, INBOUND_COLS)
+        stocktake = ensure_cols(stocktake, STOCKTAKE_COLS)
+        st_date = st.date_input("统一盘点日期", value=date.today(), key="st_date")
 
         inb = inbound.copy()
         inb["生产日期"] = inb["生产日期"].astype(str)
@@ -563,6 +570,73 @@ with tab3:
             for ino, g in stk.groupby("入库单号"):
                 last_remain[ino] = g.iloc[-1]["剩余数量(袋)"]
 
+        st.markdown("### 方式一：上传盘点 Excel")
+        st.caption("Excel 列名：入库单号、样品编码、剩余数量(袋)、盘点日期（可选，默认用上面统一日期）、备注。只填要盘的批次即可。")
+        up_st = st.file_uploader("选择盘点 Excel/CSV", type=["xlsx", "csv"], key="stocktake_upload")
+        if up_st is not None:
+            try:
+                if up_st.name.endswith(".csv"):
+                    df_st = pd.read_csv(up_st, dtype=str)
+                else:
+                    df_st = pd.read_excel(up_st, dtype=str)
+                df_st = df_st.rename(columns={
+                    "剩余数量": "剩余数量(袋)", "数量": "剩余数量(袋)",
+                    "盘点日期": "盘点日期", "入库单号": "入库单号",
+                    "样品编码": "样品编码", "备注": "备注"
+                })
+                for c in ["入库单号", "样品编码", "剩余数量(袋)"]:
+                    if c not in df_st.columns:
+                        df_st[c] = ""
+                if "盘点日期" not in df_st.columns:
+                    df_st["盘点日期"] = str(st_date)
+                if "备注" not in df_st.columns:
+                    df_st["备注"] = ""
+                df_st = df_st.fillna("")
+                st.success(f"读取成功，共 {len(df_st)} 条")
+                st.dataframe(df_st, use_container_width=True, hide_index=True)
+
+                if st.button("确认上传盘点", type="primary"):
+                    no_base = "ST" + datetime.now().strftime("%Y%m%d%H%M%S")
+                    recs = []
+                    for i, (_, r) in enumerate(df_st.iterrows()):
+                        ino = str(r["入库单号"]).strip()
+                        code_val = str(r["样品编码"]).strip()
+                        rem = parse_int(r["剩余数量(袋)"], -1)
+                        if not ino or not code_val or rem < 0:
+                            continue
+                        match_in = inb[inb["入库单号"].astype(str) == ino]
+                        if match_in.empty:
+                            match_in = inb[inb["样品编码"].astype(str) == code_val]
+                        if match_in.empty:
+                            continue
+                        irow = match_in.iloc[0]
+                        st_d_val = pd.to_datetime(r["盘点日期"], errors="coerce")
+                        st_d_str = st_d_val.strftime("%Y-%m-%d") if pd.notna(st_d_val) else str(st_date)
+                        recs.append({
+                            "盘点单号": f"{no_base}{i+1:03d}",
+                            "盘点日期": st_d_str,
+                            "入库单号": irow["入库单号"],
+                            "样品编码": irow["样品编码"],
+                            "样品名称": irow["样品名称"],
+                            "类型": irow.get("类型", ""),
+                            "生产日期": irow.get("生产日期", ""),
+                            "到期日期": irow.get("到期日期", ""),
+                            "剩余数量(袋)": rem,
+                            "备注": r.get("备注", "")
+                        })
+                    if recs:
+                        stocktake = pd.concat([stocktake, pd.DataFrame(recs)], ignore_index=True)
+                        st.session_state.stocktake = stocktake
+                        save(stocktake, STOCKTAKE_FILE)
+                        st.success(f"盘点上传成功，共 {len(recs)} 条")
+                        st.rerun()
+                    else:
+                        st.warning("没有有效盘点数据")
+            except Exception as e:
+                st.error(f"读取失败：{e}")
+
+        st.divider()
+        st.markdown("### 方式二：手动盘点（表格逐批次填）")
         rows = []
         for _, r in inb.iterrows():
             ino = r["入库单号"]
@@ -600,16 +674,16 @@ with tab3:
             key="stocktake_editor_batch"
         )
 
-        if st.button("提交盘点", type="primary"):
+        if st.button("提交手动盘点", type="primary"):
             filled = edited[edited["本次剩余(袋)"].notna()]
             if filled.empty:
                 st.error("至少填一个批次的剩余数量")
             else:
                 no = "ST" + datetime.now().strftime("%Y%m%d%H%M%S")
                 recs = []
-                for _, r in filled.iterrows():
+                for i, (_, r) in enumerate(filled.iterrows()):
                     recs.append({
-                        "盘点单号": no,
+                        "盘点单号": f"{no}{i+1:03d}",
                         "盘点日期": str(st_date),
                         "入库单号": r["入库单号"],
                         "样品编码": r["样品编码"],
@@ -627,90 +701,14 @@ with tab3:
                 st.rerun()
 
         st.divider()
-        st.subheader("盘点记录（按类型分开）")
+        st.subheader("盘点记录（可修改/删除）")
         if not stocktake.empty:
-            for t in ["单品", "套装", "成品"]:
-                sub = stocktake[stocktake["类型"].astype(str).str.strip() == t]
-                st.markdown(f"**{t}**（{len(sub)} 条）")
-                if sub.empty:
-                    st.caption("暂无")
-                else:
-                    st.dataframe(sub, use_container_width=True, hide_index=True)
-
-            st.subheader("删除盘点记录")
-            del_opts = [
-                f"{r['盘点单号']} | {r['盘点日期']} | {r.get('入库单号','')} | {r['样品编码']} | {r['样品名称']} | 剩余{int(float(r['剩余数量(袋)']))}袋"
-                for _, r in stocktake.iterrows()
-            ]
-            del_sel = st.selectbox("选择要删除的盘点记录", del_opts, key="del_stocktake")
-            if st.button("删除该盘点记录"):
-                idx_del = del_opts.index(del_sel)
-                stocktake = stocktake.drop(stocktake.index[idx_del]).reset_index(drop=True)
-                st.session_state.stocktake = stocktake
-                save(stocktake, STOCKTAKE_FILE)
-                st.success("已删除该盘点记录")
-                st.rerun()
-        else:
-            st.info("暂无盘点记录")
-
-        st.divider()
-        st.subheader("套装包含明细（树状）")
-        st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
-
-# ================= 库存与预警 =================
-with tab4:
-    type_map = {}
-    if not samples.empty and "样品编码" in samples.columns and "类型" in samples.columns:
-        type_map = dict(zip(samples["样品编码"].astype(str), samples["类型"].astype(str)))
-
-    st.subheader("当前库存（按最近盘点批次汇总，按类型分开）")
-    if samples.empty or stocktake.empty:
-        st.info("需要样品目录和至少一次盘点记录")
-    else:
-        stk = stocktake.copy()
-        stk["盘点日期"] = pd.to_datetime(stk["盘点日期"], errors="coerce")
-        stk["剩余数量(袋)"] = pd.to_numeric(stk["剩余数量(袋)"], errors="coerce").fillna(0)
-        latest = stk.sort_values("盘点日期").groupby("入库单号").tail(1)
-
-        keep_cols = ["样品编码"]
-        if "规格" in samples.columns:
-            keep_cols.append("规格")
-        if "预警数量(袋)" in samples.columns:
-            keep_cols.append("预警数量(袋)")
-        s_merge = samples[keep_cols].drop_duplicates("样品编码")
-        latest = latest.merge(s_merge, on="样品编码", how="left")
-        latest["类型"] = latest["样品编码"].astype(str).map(type_map).fillna("")
-        latest["预警数量(袋)"] = pd.to_numeric(latest.get("预警数量(袋)", 0), errors="coerce").fillna(0)
-
-        cols_show = ["样品编码", "样品名称", "规格", "盘点日期", "生产日期", "到期日期", "剩余数量(袋)", "预警数量(袋)"]
-        for t in ["单品", "套装", "成品"]:
-            sub = latest[latest["类型"].astype(str).str.strip() == t]
-            st.markdown(f"**{t}**（{len(sub)} 条）")
-            if sub.empty:
-                st.caption("暂无")
-            else:
-                show_cols = [c for c in cols_show if c in sub.columns]
-                st.dataframe(sub[show_cols].sort_values("样品编码"), use_container_width=True, hide_index=True)
-
-        stock_sum = latest.groupby(["样品编码", "样品名称", "类型"], as_index=False)["剩余数量(袋)"].sum()
-        warn_map = dict(zip(samples["样品编码"].astype(str), pd.to_numeric(samples.get("预警数量(袋)", 0), errors="coerce").fillna(0)))
-        stock_sum["预警数量(袋)"] = stock_sum["样品编码"].astype(str).map(warn_map).fillna(0)
-        low = stock_sum[stock_sum["剩余数量(袋)"] < stock_sum["预警数量(袋)"]]
-        if not low.empty:
-            st.error("⚠️ 以下样品低于预警数量：")
-            st.dataframe(low, use_container_width=True, hide_index=True)
-        else:
-            st.success("库存均高于预警数量")
-
-        st.divider()
-        st.subheader("套装包含明细（树状）")
-        st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
-
-        st.divider()
-        st.subheader("⚠️ 保质期预警（到期前 30 天，按类型分开）")
-        if inbound.empty:
-            st.info("暂无入库记录")
-        else:
-            inb = inbound.copy()
-            inb["到期日期"] = pd.to_datetime(inb["到期日期"], errors="coerce")
-            inb["数量(袋)"] = pd.to_numeric(inb["数量(袋)"], errors="coerce").fill
+            edited_stk = st.data_editor(
+                stocktake,
+                column_config={
+                    "盘点单号": st.column_config.TextColumn(disabled=True),
+                    "入库单号": st.column_config.TextColumn(disabled=True),
+                    "样品编码": st.column_config.TextColumn(disabled=True),
+                    "样品名称": st.column_config.TextColumn(disabled=True),
+                    "类型": st.column_config.TextColumn(disabled=True),
+                    "剩余数量(袋
