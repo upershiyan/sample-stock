@@ -43,6 +43,22 @@ stocktake = st.session_state.stocktake
 
 st.title("🧪 样品库存管理（单品 / 套装 / 成品分开）")
 
+# ===== 一键下载全部数据 =====
+buffer_all = BytesIO()
+with pd.ExcelWriter(buffer_all, engine="openpyxl") as writer:
+    samples.to_excel(writer, index=False, sheet_name="样品目录")
+    inbound.to_excel(writer, index=False, sheet_name="入库记录")
+    stocktake.to_excel(writer, index=False, sheet_name="盘点记录")
+buffer_all.seek(0)
+
+st.download_button(
+    label="⬇️ 一键下载全部数据（Excel）",
+    data=buffer_all,
+    file_name=f"样品数据备份_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    key="download_all"
+)
+
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     ["样品目录", "入库登记", "批量盘点", "库存与预警", "使用量统计"]
 )
@@ -107,8 +123,7 @@ def set_tree_html(samples_df, inbound_df):
     return html
 
 
-def show_by_type(df, title_prefix, cols_show):
-    """按类型分开显示表"""
+def show_by_type(df, cols_show):
     for t in ["单品", "套装", "成品"]:
         sub = df[df["类型"].astype(str).str.strip() == t]
         st.markdown(f"**{t}**（{len(sub)} 条）")
@@ -144,7 +159,7 @@ with tab1:
             df_up = df_up[SAMPLE_COLS].fillna("")
 
             st.success(f"读取成功，共 {len(df_up)} 条")
-            show_by_type(df_up, "上传预览", SAMPLE_COLS)
+            show_by_type(df_up, SAMPLE_COLS)
 
             if st.button("确认导入并覆盖样品目录", type="primary"):
                 st.session_state.samples = df_up
@@ -153,6 +168,42 @@ with tab1:
                 st.rerun()
         except Exception as e:
             st.error(f"读取失败：{e}")
+
+    st.divider()
+    st.subheader("从备份文件恢复全部数据")
+    restore_file = st.file_uploader("上传备份 Excel（含 样品目录/入库记录/盘点记录 三个 sheet）", type=["xlsx"], key="restore_all")
+    if restore_file is not None:
+        try:
+            xls = pd.read_excel(restore_file, sheet_name=None, dtype=str)
+            if st.button("确认恢复", type="primary"):
+                if "样品目录" in xls:
+                    s = xls["样品目录"].fillna("")
+                    for c in SAMPLE_COLS:
+                        if c not in s.columns:
+                            s[c] = ""
+                    s = s[SAMPLE_COLS]
+                    st.session_state.samples = s
+                    save(s, SAMPLES_FILE)
+                if "入库记录" in xls:
+                    inb = xls["入库记录"].fillna("")
+                    for c in INBOUND_COLS:
+                        if c not in inb.columns:
+                            inb[c] = ""
+                    inb = inb[INBOUND_COLS]
+                    st.session_state.inbound = inb
+                    save(inb, INBOUND_FILE)
+                if "盘点记录" in xls:
+                    stk = xls["盘点记录"].fillna("")
+                    for c in STOCKTAKE_COLS:
+                        if c not in stk.columns:
+                            stk[c] = ""
+                    stk = stk[STOCKTAKE_COLS]
+                    st.session_state.stocktake = stk
+                    save(stk, STOCKTAKE_FILE)
+                st.success("已恢复全部数据")
+                st.rerun()
+        except Exception as e:
+            st.error(f"恢复失败：{e}")
 
     st.divider()
     st.subheader("手动新增样品")
@@ -190,7 +241,6 @@ with tab1:
     if samples.empty:
         st.info("还没有样品，先上传或手动添加")
     else:
-        # 编辑表保留全部，但编辑后保存；显示分类型
         edited_samples = st.data_editor(
             samples,
             column_config={
@@ -211,11 +261,16 @@ with tab1:
         col_save, col_del = st.columns(2)
         with col_save:
             if st.button("保存修改", type="primary"):
-                edited_samples["样品编码"] = samples["样品编码"].values
-                st.session_state.samples = edited_samples
-                save(edited_samples, SAMPLES_FILE)
-                st.success("已保存修改")
-                st.rerun()
+                edited_samples = edited_samples.reset_index(drop=True)
+                samples_r = samples.reset_index(drop=True)
+                if len(edited_samples) == len(samples_r):
+                    edited_samples["样品编码"] = samples_r["样品编码"].values
+                    st.session_state.samples = edited_samples
+                    save(edited_samples, SAMPLES_FILE)
+                    st.success("已保存修改")
+                    st.rerun()
+                else:
+                    st.error("表格行数变化了，请刷新页面后重新编辑保存")
         with col_del:
             del_opts = [f"{r['样品编码']} | {r['样品名称']} | {r['类型']}" for _, r in samples.iterrows()]
             del_sel = st.selectbox("选择要删除的样品", del_opts, key="del_sample")
@@ -228,7 +283,7 @@ with tab1:
                 st.rerun()
 
         st.divider()
-        show_by_type(samples, "当前目录", SAMPLE_COLS)
+        show_by_type(samples, SAMPLE_COLS)
 
     st.divider()
     st.subheader("套装包含明细（树状）")
@@ -524,7 +579,6 @@ with tab5:
         inb["入库日期"] = pd.to_datetime(inb["入库日期"], errors="coerce")
         inb["数量(袋)"] = pd.to_numeric(inb["数量(袋)"], errors="coerce").fillna(0)
 
-        # 样品类型映射
         type_map = dict(zip(samples["样品编码"], samples["类型"]))
 
         records = []
