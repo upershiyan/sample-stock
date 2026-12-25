@@ -569,3 +569,94 @@ with tab3:
                 save(stocktake, STOCKTAKE_FILE)
                 st.session_state["msg"] = f"手动盘点成功，共 {len(recs)} 条"
                 st.rerun()
+# ================= 4. 库存与预警 =================
+with tab4:
+    type_map = dict(zip(samples["样品编码"].astype(str), samples["类型"].astype(str))) if not samples.empty else {}
+    st.subheader("当前库存（按最近盘点批次汇总）")
+    if not samples.empty and not stocktake.empty:
+        stk = stocktake.copy()
+        stk["剩余数量(袋)"] = pd.to_numeric(stk["剩余数量(袋)"], errors="coerce").fillna(0)
+        latest = stk.sort_values("盘点日期").groupby("入库单号").tail(1)
+        latest["类型"] = latest["样品编码"].astype(str).map(type_map).fillna("")
+        for t in ["单品", "套装", "成品"]:
+            sub = latest[latest["类型"] == t]
+            st.markdown(f"**{t}**（{len(sub)} 条）")
+            if not sub.empty:
+                st.dataframe(sub[["样品编码", "样品名称", "类型", "生产日期", "到期日期", "剩余数量(袋)"]], use_container_width=True, hide_index=True)
+
+        stock_sum = latest.groupby(["样品编码", "样品名称", "类型"], as_index=False)["剩余数量(袋)"].sum()
+        warn_map = dict(zip(samples["样品编码"].astype(str), pd.to_numeric(samples["预警数量(袋)"], errors="coerce").fillna(0)))
+        stock_sum["预警数量(袋)"] = stock_sum["样品编码"].astype(str).map(warn_map).fillna(0)
+        low = stock_sum[stock_sum["剩余数量(袋)"] < stock_sum["预警数量(袋)"]]
+        if not low.empty:
+            st.error("⚠️ 低于预警数量：")
+            st.dataframe(low, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("⚠️ 保质期预警（到期前 30 天）")
+    if not inbound.empty:
+        inb = inbound.copy()
+        inb["到期日期"] = pd.to_datetime(inb["到期日期"], errors="coerce")
+        inb["数量(袋)"] = pd.to_numeric(inb["数量(袋)"], errors="coerce").fillna(0)
+        if "类型" not in inb.columns:
+            inb["类型"] = ""
+        inb["类型"] = inb["类型"].fillna("")
+        inb["类型"] = inb["样品编码"].astype(str).map(type_map).fillna(inb["类型"])
+        today = pd.Timestamp(date.today())
+        inb["剩余天数"] = (inb["到期日期"] - today).dt.days
+        warn = inb[(inb["剩余天数"] <= 30) & (inb["剩余天数"] >= 0)]
+        for t in ["单品", "套装", "成品"]:
+            sub = warn[warn["类型"].astype(str).str.strip() == t]
+            if not sub.empty:
+                st.markdown(f"**{t}** 30 天内到期")
+                for _, r in sub.iterrows():
+                    st.warning(f"【{r['样品名称']}】批次 {r['入库单号']} 生产 {r.get('生产日期','')} 到期 {r['到期日期'].strftime('%Y-%m-%d')} 剩 {int(r['剩余天数'])}天")
+
+    st.divider()
+    st.subheader("套装包含明细（树状）")
+    st.markdown(set_tree_html(samples, inbound), unsafe_allow_html=True)
+
+# ================= 5. 使用量统计 =================
+with tab5:
+    st.subheader("区间使用量（按批次相邻两次盘点）")
+    if not stocktake.empty and not inbound.empty:
+        type_map = dict(zip(samples["样品编码"].astype(str), samples["类型"].astype(str))) if not samples.empty else {}
+        inb_prod_map = dict(zip(inbound["入库单号"].astype(str), inbound["生产日期"].astype(str)))
+        inb_exp_map = dict(zip(inbound["入库单号"].astype(str), inbound["到期日期"].astype(str)))
+
+        stk = stocktake.copy()
+        stk["盘点日期"] = pd.to_datetime(stk["盘点日期"], errors="coerce")
+        stk["剩余数量(袋)"] = pd.to_numeric(stk["剩余数量(袋)"], errors="coerce").fillna(0)
+
+        records = []
+        for (ino, code), g in stk.sort_values("盘点日期").groupby(["入库单号", "样品编码"]):
+            g = g.reset_index(drop=True)
+            for i in range(1, len(g)):
+                prev, cur = g.iloc[i - 1], g.iloc[i]
+                prod_val = str(cur.get("生产日期", "")).strip() or inb_prod_map.get(str(ino), "")
+                exp_val = str(cur.get("到期日期", "")).strip() or inb_exp_map.get(str(ino), "")
+                records.append({
+                    "入库单号": ino, "样品编码": code, "样品名称": cur["样品名称"],
+                    "类型": type_map.get(str(code), cur.get("类型", "")),
+                    "生产日期": prod_val, "到期日期": exp_val,
+                    "区间开始": prev["盘点日期"].strftime("%Y-%m-%d"),
+                    "区间结束": cur["盘点日期"].strftime("%Y-%m-%d"),
+                    "上月剩余": prev["剩余数量(袋)"], "本次剩余": cur["剩余数量(袋)"],
+                    "使用量(袋)": prev["剩余数量(袋)"] - cur["剩余数量(袋)"]
+                })
+        if records:
+            usage_df = pd.DataFrame(records)
+            usage_df["月份"] = pd.to_datetime(usage_df["区间结束"]).dt.strftime("%Y-%m")
+            st.dataframe(usage_df, use_container_width=True, hide_index=True)
+
+            pivot = usage_df.pivot_table(index=["类型", "样品名称"], columns="月份", values="使用量(袋)", aggfunc="sum", fill_value=0)
+            st.dataframe(pivot, use_container_width=True)
+
+            buf = BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                usage_df.to_excel(writer, index=False, sheet_name="使用量明细")
+                pivot.to_excel(writer, sheet_name="月度汇总")
+            buf.seek(0)
+            st.download_button("下载使用量 Excel", buf, "样品使用量报表.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        else:
+            st.info("至少需要同一批次两次盘点记录才能推算使用量。")
